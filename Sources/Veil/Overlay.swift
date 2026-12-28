@@ -12,7 +12,7 @@ final class MaskPanel: NSPanel {
             setFrame(frame, display: true)
             appliedFrame = frame
         }
-        if !isVisible { orderFrontRegardless() }
+        orderFrontRegardless()
     }
 
     func hide() {
