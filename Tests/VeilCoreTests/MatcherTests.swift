@@ -56,6 +56,45 @@ final class MatcherTests: XCTestCase {
         XCTAssertThrowsError(try Matcher(secrets: [Secret(label: "short key", value: "abcdef")], threshold: 7))
     }
 
+    func testLargeInputWithMatchesAtBothEdges() throws {
+        let first = "N8v2K6p4R9t3W5x7"
+        let middle = "Q!257-zXY"
+        let last = "xV2-F4kLm"
+        let gap = String(repeating: ".", count: 50_000)
+        let text = first + gap + middle + gap + last
+        let matcher = try Matcher(secrets: [
+            Secret(label: "first", value: first), Secret(label: "middle", value: middle),
+            Secret(label: "last", value: last)
+        ])
+        XCTAssertEqual(matcher.matches(in: text), [
+            Match(range: NSRange(location: 0, length: first.count), labels: ["first"]),
+            Match(range: NSRange(location: first.count + gap.count, length: middle.count), labels: ["middle"]),
+            Match(range: NSRange(location: text.utf16.count - last.count, length: last.count), labels: ["last"])
+        ])
+    }
+
+    func testNonASCIIBoundariesResetWindowWithoutChangingUTF16Offsets() throws {
+        let matcher = try Matcher(secrets: [Secret(label: "key", value: "abcdef")])
+        let text = "abcédefabc\u{00a0}defabc🔒defabcdef\tabcdef"
+        XCTAssertEqual(matcher.matches(in: text, offset: 10), [
+            Match(range: NSRange(location: 32, length: 6), labels: ["key"]),
+            Match(range: NSRange(location: 39, length: 6), labels: ["key"])
+        ])
+        XCTAssertTrue(matcher.matches(in: "").isEmpty)
+        XCTAssertTrue(try Matcher(secrets: []).matches(in: text).isEmpty)
+    }
+
+    func testSingleCharacterWindowsMergeAdjacentMatches() throws {
+        let matcher = try Matcher(secrets: [
+            Secret(label: "letter", value: "a"), Secret(label: "mixed", value: "a!")
+        ], threshold: 1)
+        XCTAssertEqual(matcher.matches(in: "a!🔒! a"), [
+            Match(range: NSRange(location: 0, length: 2), labels: ["letter", "mixed"]),
+            Match(range: NSRange(location: 4, length: 1), labels: ["mixed"]),
+            Match(range: NSRange(location: 6, length: 1), labels: ["letter", "mixed"])
+        ])
+    }
+
     func testAppScopeSelectionAndSelfExclusion() {
         let own = "labs.lowercase.veil"
         let selected = AppScope(allApps: false, bundleIDs: ["com.apple.TextEdit", "com.googlecode.iterm2"])

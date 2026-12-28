@@ -15,12 +15,17 @@ public struct Match: Equatable {
 
 public struct Matcher {
     public let threshold: Int
-    private let fragments: [String: Set<String>]
+    private static let base: UInt64 = 257
+    private let fragments: [UInt64: [([UInt8], Set<String>)]]
+    private let leadingPower: UInt64
 
     public init(secrets: [Secret], threshold: Int = 6) throws {
         guard (1...1024).contains(threshold) else { throw ConfigurationError("Choose a minimum match length from 1 to 1024 characters.") }
         self.threshold = threshold
-        var index: [String: Set<String>] = [:]
+        var power: UInt64 = 1
+        for _ in 1..<threshold { power = power &* Self.base }
+        leadingPower = power
+        var index: [UInt64: [([UInt8], Set<String>)]] = [:]
         for secret in secrets {
             guard !secret.label.trimmingCharacters(in: .whitespaces).isEmpty else {
                 throw ConfigurationError("Each secret needs a label.")
@@ -29,34 +34,64 @@ public struct Matcher {
                 throw ConfigurationError("Secret ‘\(secret.label)’ must contain at least \(threshold) printable ASCII characters without spaces.")
             }
             let characters = Array(secret.value.utf8)
-            for offset in 0...(characters.count - threshold) {
-                let fragment = String(decoding: characters[offset..<(offset + threshold)], as: UTF8.self)
-                index[fragment, default: []].insert(secret.label)
+            var hash: UInt64 = 0
+            for end in characters.indices {
+                if end >= threshold {
+                    hash = hash &- (UInt64(characters[end - threshold]) &* power)
+                }
+                hash = (hash &* Self.base) &+ UInt64(characters[end])
+                guard end >= threshold - 1 else { continue }
+                let fragment = characters[(end - threshold + 1)...end]
+                if let entry = index[hash]?.firstIndex(where: { $0.0.elementsEqual(fragment) }) {
+                    index[hash]![entry].1.insert(secret.label)
+                } else {
+                    index[hash, default: []].append((Array(fragment), [secret.label]))
+                }
             }
         }
         fragments = index
     }
 
     public func matches(in text: String, offset: Int = 0) -> [Match] {
-        let units = Array(text.utf16)
-        guard units.count >= threshold else { return [] }
-        var matches: [Match] = []
-        for index in 0...(units.count - threshold) {
-            // Secrets are ASCII; avoid constructing strings for non-ASCII windows.
-            let window = units[index..<(index + threshold)]
-            guard window.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { continue }
-            let fragment = String(decoding: window, as: UTF16.self)
-            if let labels = fragments[fragment] {
-                let next = NSRange(location: offset + index, length: threshold)
-                if let previous = matches.last, NSMaxRange(previous.range) >= next.location {
-                    matches[matches.count - 1].range = NSUnionRange(previous.range, next)
-                    matches[matches.count - 1].labels.formUnion(labels)
+        guard !fragments.isEmpty else { return [] }
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: threshold) { window in
+            var matches: [Match] = []
+            var hash: UInt64 = 0
+            var runLength = 0
+            var slot = 0
+            for (end, unit) in text.utf16.enumerated() {
+                guard (33...126).contains(unit) else {
+                    hash = 0; runLength = 0; slot = 0
+                    continue
+                }
+                if runLength == threshold {
+                    hash = hash &- (UInt64(window[slot]) &* leadingPower)
                 } else {
-                    matches.append(Match(range: next, labels: labels))
+                    runLength += 1
+                }
+                window[slot] = UInt8(unit)
+                slot += 1
+                if slot == threshold { slot = 0 }
+                hash = (hash &* Self.base) &+ UInt64(unit)
+                guard runLength == threshold, let entries = fragments[hash] else { continue }
+                for (bytes, labels) in entries {
+                    guard bytes.indices.allSatisfy({ index in
+                        let position = slot + index
+                        return bytes[index] == window[position < threshold ? position : position - threshold]
+                    }) else { continue }
+                    let next = NSRange(location: offset + end - threshold + 1, length: threshold)
+                    let last = matches.count - 1
+                    if last >= 0, NSMaxRange(matches[last].range) >= next.location {
+                        matches[last].range = NSUnionRange(matches[last].range, next)
+                        matches[last].labels.formUnion(labels)
+                    } else {
+                        matches.append(Match(range: next, labels: labels))
+                    }
+                    break
                 }
             }
+            return matches
         }
-        return matches
     }
 }
 

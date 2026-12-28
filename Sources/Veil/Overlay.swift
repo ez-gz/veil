@@ -2,32 +2,69 @@ import AppKit
 import VeilCore
 
 final class MaskPanel: NSPanel {
+    private var appliedFrame: NSRect?
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    func show(at frame: NSRect) {
+        if appliedFrame != frame {
+            setFrame(frame, display: true)
+            appliedFrame = frame
+        }
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    func hide() {
+        if isVisible { orderOut(nil) }
+    }
 }
 
 final class MaskView: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.setFill()
-        bounds.fill()
-        let font = NSFont.monospacedSystemFont(ofSize: min(18, max(10, bounds.height - 5)), weight: .bold)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-        let stars = String(repeating: "*", count: max(1, min(80, Int(bounds.width / max(6, font.pointSize * 0.6)))))
-        let size = (stars as NSString).size(withAttributes: attributes)
-        (stars as NSString).draw(at: NSPoint(x: 1, y: max(0, (bounds.height - size.height) / 2)), withAttributes: attributes)
+        let radius = min(4, bounds.width / 2, bounds.height / 2)
+        NSColor(calibratedWhite: 0.11, alpha: 1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let inset: CGFloat = 0.375
+        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset),
+                                  xRadius: max(0, radius - inset), yRadius: max(0, radius - inset))
+        border.lineWidth = 0.75
+        NSColor(white: 1, alpha: 0.14).setStroke()
+        border.stroke()
+        let font = NSFont.monospacedSystemFont(ofSize: min(17, bounds.height * 0.72), weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(white: 0.92, alpha: 0.92)]
+        let unit = ("•" as NSString).size(withAttributes: attributes)
+        guard unit.width <= bounds.width - 4 else { return }
+        let count = min(80, Int((bounds.width - 4) / unit.width))
+        let bullets = String(repeating: "•", count: count) as NSString
+        let size = bullets.size(withAttributes: attributes)
+        bullets.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: attributes)
     }
 }
 
 final class Overlay {
     private var panels: [MaskPanel] = []
-    func hide() { panels.forEach { $0.orderOut(nil) } }
+    private var visibleRectangles: [CGRect] = []
+
+    func hide() {
+        visibleRectangles.removeAll()
+        panels.forEach { $0.hide() }
+    }
+
+    func showAdditional(_ rectangles: [CGRect]) {
+        let additions = rectangles.filter { !visibleRectangles.contains($0) }
+        guard !additions.isEmpty else { return }
+        show(Array(visibleRectangles.prefix(128 - additions.count)) + additions)
+    }
+
     func show(_ rectangles: [CGRect]) {
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { hide(); return }
-        for (index, rect) in rectangles.prefix(128).enumerated() {
+        visibleRectangles = Array(rectangles.prefix(128))
+        for (index, rect) in visibleRectangles.enumerated() {
             if index == panels.count {
                 let panel = MaskPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-                panel.backgroundColor = .black
-                panel.isOpaque = true
+                panel.backgroundColor = .clear
+                panel.isOpaque = false
                 panel.hasShadow = false
                 panel.ignoresMouseEvents = true
                 panel.hidesOnDeactivate = false
@@ -38,10 +75,9 @@ final class Overlay {
                 panel.contentView = view
                 panels.append(panel)
             }
-            let frame = Geometry.appKitRect(rect.insetBy(dx: -2, dy: -1), primaryHeight: primaryHeight).integral
-            panels[index].setFrame(frame, display: true)
-            panels[index].orderFrontRegardless()
+            let frame = Geometry.appKitRect(rect.insetBy(dx: -4, dy: -2), primaryHeight: primaryHeight).integral
+            panels[index].show(at: frame)
         }
-        for panel in panels.dropFirst(min(128, rectangles.count)) { panel.orderOut(nil) }
+        for panel in panels.dropFirst(visibleRectangles.count) { panel.hide() }
     }
 }
